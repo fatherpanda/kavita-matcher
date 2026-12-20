@@ -13,7 +13,6 @@ from . import archive as arch
 from . import comicinfo as ci
 from . import matcher as mt
 from . import nl as nlm
-from . import naver as nv
 from . import parser as ps
 from .cache import Cache
 from .llm import LLMClient, LLMUnavailable
@@ -59,7 +58,7 @@ class SeriesResult:
     # --- v3: multi-source provenance ---
     sources: dict = field(default_factory=dict)          # provider -> {status,id,title,url,error}
     field_sources: dict = field(default_factory=dict)    # xml field -> provider name
-    book: Optional[dict] = None                          # merged Korean book info (naver/nl)
+    book: Optional[dict] = None                          # merged Korean book info (NL)
     updated_at: str = ""
     source_library: str = ""
     xml_kwargs: dict = field(default_factory=dict)       # ComicInfo overrides from merge
@@ -78,7 +77,6 @@ def run_scan(
     anilist_transport=None,
     anilist_pace: float = al.DEFAULT_PACE,
     settings: Optional[dict] = None,
-    naver_transport=None,
     nl_transport=None,
     sleep=time.sleep,
     merge_existing: Optional[dict] = None,
@@ -111,7 +109,7 @@ def run_scan(
         sr = _process_series(
             key, group_files, llm=llm if use_llm else None, anilist=anilist,
             overrides=overrides, cache=cache, resume=resume,
-            settings=settings, naver_transport=naver_transport, nl_transport=nl_transport,
+            settings=settings, nl_transport=nl_transport,
             sleep=sleep,
         )
         _write_xml_files(sr, xml_dir, volume_as_number=volume_as_number,
@@ -149,7 +147,7 @@ def _save_report(report: dict, output_dir: str = OUTPUT_DIR) -> None:
 
 def refresh_series(key: str, output_dir: str = OUTPUT_DIR, settings: Optional[dict] = None,
                    overrides_path: str = "overrides.json", llm: Optional[LLMClient] = None,
-                   anilist_transport=None, naver_transport=None, nl_transport=None,
+                   anilist_transport=None, nl_transport=None,
                    anilist_pace: float = al.DEFAULT_PACE, sleep=time.sleep,
                    bypass_cache: bool = False, providers: Optional[list] = None,
                    volume_as_number: bool = False) -> Optional[dict]:
@@ -177,8 +175,8 @@ def refresh_series(key: str, output_dir: str = OUTPUT_DIR, settings: Optional[di
 
     sr = _process_series(
         key, group_files, llm=llm, anilist=anilist, overrides=overrides, cache=cache,
-        resume=False, settings=settings, naver_transport=naver_transport,
-        nl_transport=nl_transport, sleep=sleep, bypass_cache=bypass_cache,
+        resume=False, settings=settings, nl_transport=nl_transport, sleep=sleep,
+        bypass_cache=bypass_cache,
     )
     _write_xml_files(sr, os.path.join(output_dir, "xml"),
                      volume_as_number=volume_as_number, kwargs=sr.xml_kwargs)
@@ -284,7 +282,7 @@ def _apply_xml(archive_path: str, xml_path: str, backup_dir: str, force: bool = 
 
 
 def _process_series(key, group_files, llm, anilist, overrides, cache, resume,
-                    settings=None, naver_transport=None, nl_transport=None,
+                    settings=None, nl_transport=None,
                     sleep=time.sleep, bypass_cache=False) -> SeriesResult:
     sr = SeriesResult(key=key, folder=group_files[0].folder_title)
 
@@ -330,9 +328,9 @@ def _process_series(key, group_files, llm, anilist, overrides, cache, resume,
             sr.xml_kwargs = _merge_kwargs(sr)
             return sr
 
-    # ---- 2.5 Korean book sources (only configured providers) ----
+    # ---- 2.5 Korean book source (NL, the only one left after the Naver shutdown) ----
     sr.sources, sr.book = _query_korean_books(
-        sr, settings or {}, cache, naver_transport, nl_transport, sleep, bypass_cache)
+        sr, settings or {}, cache, nl_transport, sleep, bypass_cache)
 
     # ---- 3. search strategy ----
     queries = mt.build_queries(sr.clean_title, sr.author)
@@ -396,11 +394,11 @@ def _process_series(key, group_files, llm, anilist, overrides, cache, resume,
     return sr
 
 
-# ---- Korean book sources (naver / NL) ----
+# ---- Korean book source (National Library of Korea) ----
 
 def _query_korean_books(sr: SeriesResult, settings: dict, cache: Cache,
-                        naver_transport, nl_transport, sleep, bypass_cache):
-    """Query configured Korean book providers in priority order.
+                        nl_transport, sleep, bypass_cache):
+    """Query the National Library of Korea (the only Korean book source).
 
     Returns (sources_dict, best_book_or_None). Never raises.
     """
@@ -408,93 +406,29 @@ def _query_korean_books(sr: SeriesResult, settings: dict, cache: Cache,
     volume_hint = any(f.unit_type == "volume" for f in sr.files)
     book = None
 
-    priority = settings.get("provider_priority") or ["naver", "nl", "anilist"]
-    for provider in [p for p in priority if p in ("naver", "nl")]:
-        if book is not None:
-            break  # first HIT in priority order wins
-        if provider == "naver":
-            res = nv.search_books(
-                sr.clean_title,
-                client_id=settings.get("naver_client_id", ""),
-                client_secret=settings.get("naver_client_secret", ""),
-                cache=cache, transport=naver_transport, sleep=sleep,
-                bypass_cache=bypass_cache,
-            )
-        else:
-            res = nlm.search_seoji(
-                sr.clean_title,
-                cert_key=settings.get("nl_cert_key", ""),
-                cache=cache, transport=nl_transport, sleep=sleep,
-                bypass_cache=bypass_cache,
-            )
+    priority = settings.get("provider_priority") or ["nl", "anilist"]
+    if "nl" in priority:
+        res = nlm.search_seoji(
+            sr.clean_title,
+            cert_key=settings.get("nl_cert_key", ""),
+            cache=cache, transport=nl_transport, sleep=sleep,
+            bypass_cache=bypass_cache,
+        )
         picked = mt.pick_book_candidate(res.get("items") or [], sr.clean_title,
                                         sr.author, volume_hint=volume_hint)
         if picked:
             item, score = picked
-            sources[provider] = {"status": "HIT", "id": item.get("source_id", ""),
-                                 "title": item.get("title", ""), "url": item.get("url", ""),
-                                 "score": score.get("total"), "error": None}
-            if book is None:
-                book = item
+            sources["nl"] = {"status": "HIT", "id": item.get("source_id", ""),
+                             "title": item.get("title", ""), "url": item.get("url", ""),
+                             "score": score.get("total"), "error": None}
+            book = item
         else:
-            sources[provider] = {"status": res.get("status", "MISS"),
-                                 "id": None, "title": None, "url": None,
-                                 "error": res.get("error")}
-
-    # enrich the winning book with the other provider (bibliographic details)
-    if book is not None:
-        other = "nl" if sources.get("naver", {}).get("status") == "HIT" else "naver"
-        isbn = book.get("isbn") or ""
-        filled: dict = {}
-
-        def _fill(target: dict, src_name: str):
-            for field in ("publisher", "pubdate", "isbn"):
-                if not target.get(field) and src_name.get(field):
-                    target[field] = src_name[field]
-                    filled[field] = other
-
-        if other == "nl" and settings.get("nl_cert_key"):
-            res = nlm.search_seoji(sr.clean_title, isbn=isbn or None,
-                                   cert_key=settings["nl_cert_key"],
-                                   cache=cache, transport=nl_transport, sleep=sleep,
-                                   bypass_cache=bypass_cache)
-            if res.get("items"):
-                nl_item = res["items"][0]
-                _fill(book, nl_item)
-                sources["nl"] = {"status": "HIT", "id": nl_item.get("source_id", ""),
-                                 "title": nl_item.get("title", ""),
-                                 "url": nl_item.get("url", ""), "error": None}
-            else:
-                sources.setdefault("nl", {"status": res.get("status", "MISS"),
-                                          "id": None, "title": None, "url": None,
-                                          "error": res.get("error")})
-        elif other == "naver" and settings.get("naver_client_id"):
-            res = nv.search_books(
-                sr.clean_title,
-                client_id=settings["naver_client_id"],
-                client_secret=settings["naver_client_secret"],
-                cache=cache, transport=naver_transport, sleep=sleep,
-                bypass_cache=bypass_cache)
-            picked = mt.pick_book_candidate(res.get("items") or [], sr.clean_title,
-                                            sr.author, volume_hint=volume_hint)
-            if picked:
-                item, score = picked
-                _fill(book, item)
-                sources["naver"] = {"status": "HIT", "id": item.get("source_id", ""),
-                                    "title": item.get("title", ""),
-                                    "url": item.get("url", ""),
-                                    "score": score.get("total"), "error": None}
-            else:
-                sources.setdefault("naver", {"status": res.get("status", "MISS"),
-                                             "id": None, "title": None, "url": None,
-                                             "error": res.get("error")})
-        if filled:
-            book["_field_sources"] = filled
-
-    # providers that were never queried (no key / lower priority) -> DISABLED
-    for provider in ("naver", "nl"):
-        sources.setdefault(provider, {"status": "DISABLED", "id": None, "title": None,
-                                      "url": None, "error": "not queried"})
+            sources["nl"] = {"status": res.get("status", "MISS"),
+                             "id": None, "title": None, "url": None,
+                             "error": res.get("error")}
+    else:
+        sources["nl"] = {"status": "DISABLED", "id": None, "title": None,
+                         "url": None, "error": "not in provider_priority"}
     return sources, book
 
 
@@ -579,10 +513,9 @@ def _merge_kwargs(sr: SeriesResult) -> dict:
 
     # Notes: used-source summary per spec 4.1
     parts = [f"anilist:{sr.anilist_id or 'NA'}"]
-    for name in ("naver", "nl"):
-        info = sr.sources.get(name) or {}
-        sid = info.get("id") if info.get("status") == "HIT" else "-"
-        parts.append(f"{name}:{sid or '-'}")
+    nl = sr.sources.get("nl") or {}
+    sid = nl.get("id") if nl.get("status") == "HIT" else "-"
+    parts.append(f"nl:{sid or '-'}")
     parts.append(f"score:{int(sr.score)}")
     kwargs["notes"] = "kavita-matcher " + " ".join(parts)
     return kwargs

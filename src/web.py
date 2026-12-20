@@ -126,7 +126,7 @@ class WebState:
     def __init__(self, settings_path: str = settings.DEFAULT_PATH,
                  output_dir: str = pipeline.OUTPUT_DIR,
                  overrides_path: str = "overrides.json",
-                 anilist_transport=None, naver_transport=None, nl_transport=None,
+                 anilist_transport=None, nl_transport=None,
                  sleep: Callable = __import__("time").sleep,
                  anilist_pace: float = 2.4,
                  allowed_hosts=None):
@@ -134,7 +134,6 @@ class WebState:
         self.output_dir = output_dir
         self.overrides_path = overrides_path
         self.anilist_transport = anilist_transport
-        self.naver_transport = naver_transport
         self.nl_transport = nl_transport
         self.sleep = sleep
         self.anilist_pace = anilist_pace
@@ -353,7 +352,6 @@ def make_handler(state: WebState):
                             settings=state.load_cfg(),
                             output_dir=state.output_dir,
                             anilist_transport=state.anilist_transport,
-                            naver_transport=state.naver_transport,
                             nl_transport=state.nl_transport,
                             sleep=state.sleep,
                             merge_existing=pipeline.load_report(state.output_dir),
@@ -376,7 +374,6 @@ def make_handler(state: WebState):
                         key, output_dir=state.output_dir, settings=state.load_cfg(),
                         overrides_path=state.overrides_path,
                         anilist_transport=state.anilist_transport,
-                        naver_transport=state.naver_transport,
                         nl_transport=state.nl_transport,
                         sleep=state.sleep,
                         anilist_pace=state.anilist_pace,
@@ -400,7 +397,6 @@ def make_handler(state: WebState):
                             key, output_dir=state.output_dir, settings=state.load_cfg(),
                             overrides_path=state.overrides_path,
                             anilist_transport=state.anilist_transport,
-                            naver_transport=state.naver_transport,
                             nl_transport=state.nl_transport,
                             sleep=state.sleep,
                             anilist_pace=state.anilist_pace,

@@ -58,7 +58,7 @@
     <option value="">전체 상태</option><option>MATCHED</option><option>REVIEW</option><option>UNMATCHED</option>
    </select>
    <select id="fSource">
-    <option value="">전체 출처</option><option value="naver">네이버</option>
+    <option value="">전체 출처</option>
     <option value="nl">국립중앙도서관</option><option value="anilist">AniList</option>
    </select>
    <button onclick="loadReport()">조회</button>
@@ -84,8 +84,6 @@
    </fieldset>
    <fieldset>
     <legend>API 키 <span class="hint">빈 값/마스킹 값은 저장된 비밀을 지우지 않음</span></legend>
-    <label>Naver Client ID</label><input type="text" id="naver_client_id" autocomplete="off">
-    <label>Naver Client Secret</label><input type="text" id="naver_client_secret" autocomplete="off">
     <label>국립중앙도서관 인증키</label><input type="text" id="nl_cert_key" autocomplete="off">
     <label><input type="checkbox" id="clear_secrets"> 비밀 키 삭제</label>
    </fieldset>
@@ -93,7 +91,7 @@
     <legend>Provider 우선순위 & LLM</legend>
     <div class="hint">Ctrl/Cmd 클릭으로 순서 선택 (위 = 우선)</div>
     <select id="provider_priority" multiple size="3">
-     <option value="naver">Naver 북</option><option value="nl">국립중앙도서관</option><option value="anilist">AniList</option>
+     <option value="nl">국립중앙도서관</option><option value="anilist">AniList</option>
     </select>
     <label>LLM URL</label><input type="text" id="llm_url">
     <label>모델 (비우면 자동)</label><input type="text" id="llm_model">
@@ -126,8 +124,6 @@ async function loadSettings(){
  const {json:s}=await api('/api/settings');
  $('library_dirs').value=(s.library_dirs||[]).join('\n');
  for(const k of ['backup_dir','llm_url','llm_model'])$(k).value=s[k]||'';
- $('naver_client_id').placeholder=s.naver_client_id_masked||'(미설정)';
- $('naver_client_secret').placeholder=s.naver_client_secret_masked||'(미설정)';
  $('nl_cert_key').placeholder=s.nl_cert_key_masked||'(미설정)';
  const order=s.provider_priority||[];
  [...$('provider_priority').options].forEach(o=>o.selected=order.includes(o.value));
@@ -138,7 +134,6 @@ async function loadSettings(){
 }
 function badges(s){
  $('provBadges').innerHTML=
-  `<span class="badge ${s.naver_configured?'on':'off'}">네이버 ${s.naver_configured?'연결됨':'미설정'}</span> `+
   `<span class="badge ${s.nl_configured?'on':'off'}">국립도서관 ${s.nl_configured?'연결됨':'미설정'}</span> `+
   `<span class="badge on">AniList 활성</span>`;
 }
@@ -147,9 +142,9 @@ $('cfgForm').onsubmit=async ev=>{
  const body={library_dirs:$('library_dirs').value.split('\n').map(x=>x.trim()).filter(Boolean),
   backup_dir:$('backup_dir').value,llm_url:$('llm_url').value,llm_model:$('llm_model').value,
   provider_priority:[...$('provider_priority').selectedOptions].map(o=>o.value)};
- for(const k of ['naver_client_id','naver_client_secret','nl_cert_key'])
+ for(const k of ['nl_cert_key'])
   if($(k).value)body[k]=$(k).value;
- if($('clear_secrets').checked)body.clear={naver_client_id:1,naver_client_secret:1,nl_cert_key:1};
+ if($('clear_secrets').checked)body.clear={nl_cert_key:1};
  const r=await postJson('/api/settings',body);
  $('status').textContent=r.ok?'저장됨':'저장 실패 '+r.status;
  loadSettings();loadReport();
@@ -166,7 +161,7 @@ async function loadReport(){
  $('counts').textContent=`시리즈 ${series.length}건 — MATCHED ${counts.MATCHED||0} / REVIEW ${counts.REVIEW||0} / UNMATCHED ${counts.UNMATCHED||0}`;
  $('rows').innerHTML=series.map(s=>{
   const srcs=Object.entries(s.sources||{}).map(([n,i])=>
-   `<span class="src ${i.status}" title="${n}: ${i.status}${i.error?' — '+esc(i.error):''}">${{naver:'네이버',nl:'국립도서관',anilist:'AniList'}[n]||n}</span>`).join('');
+   `<span class="src ${i.status}" title="${n}: ${i.status}${i.error?' — '+esc(i.error):''}">${{nl:'국립도서관',anilist:'AniList'}[n]||n}</span>`).join('');
   const lib=(s.source_library||'').split('/').pop()||s.source_library||'';
   return `<tr>
    <td class="muted" title="${esc(s.source_library||'')}">${esc(lib)}</td>

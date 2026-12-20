@@ -8,24 +8,33 @@ from typing import Optional
 
 DEFAULT_PATH = os.path.join("config", "settings.json")
 
-SECRET_KEYS = ("naver_client_id", "naver_client_secret", "nl_cert_key")
+SECRET_KEYS = ("nl_cert_key",)
 
 ENV_FALLBACK = {
-    "naver_client_id": "NAVER_CLIENT_ID",
-    "naver_client_secret": "NAVER_CLIENT_SECRET",
     "nl_cert_key": "NL_CERT_KEY",
 }
+
+# Naver Book API shut down (2026-07-31) -> NL is the only Korean book source.
+KNOWN_PROVIDERS = ("nl", "anilist")
 
 DEFAULTS = {
     "library_dirs": [],
     "backup_dir": "output/backups",
-    "naver_client_id": "",
-    "naver_client_secret": "",
     "nl_cert_key": "",
-    "provider_priority": ["naver", "nl", "anilist"],
+    "provider_priority": ["nl", "anilist"],
     "llm_url": "http://127.0.0.1:1234/v1",
     "llm_model": "",
 }
+
+
+def normalize_provider_priority(value) -> list:
+    """Drop unknown providers (incl. legacy 'naver'), keep order, dedupe."""
+    out: list = []
+    if isinstance(value, list):
+        for p in value:
+            if isinstance(p, str) and p in KNOWN_PROVIDERS and p not in out:
+                out.append(p)
+    return out or list(DEFAULTS["provider_priority"])
 
 
 def mask_secret(value: str) -> str:
@@ -56,6 +65,9 @@ def load_settings(path: str = DEFAULT_PATH) -> dict:
     for key, env_name in ENV_FALLBACK.items():
         if not settings.get(key):
             settings[key] = os.environ.get(env_name, "")
+    # migration: legacy files may carry dropped providers in the priority list
+    settings["provider_priority"] = normalize_provider_priority(
+        settings.get("provider_priority"))
     return settings
 
 
@@ -138,7 +150,8 @@ def save_settings(updates: dict, path: str = DEFAULT_PATH, clear_secrets=False) 
         if key not in explicit and key not in clear_set:
             to_write[key] = file_data.get(key, "")
     to_write["library_dirs"] = [str(d) for d in (to_write.get("library_dirs") or [])]
-    to_write["provider_priority"] = list(to_write.get("provider_priority") or DEFAULTS["provider_priority"])
+    to_write["provider_priority"] = normalize_provider_priority(
+        to_write.get("provider_priority"))
 
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
@@ -157,19 +170,12 @@ def save_settings(updates: dict, path: str = DEFAULT_PATH, clear_secrets=False) 
 def public_settings(settings: dict) -> dict:
     """API-safe view: never includes raw secrets."""
     out = {k: v for k, v in settings.items() if k not in SECRET_KEYS}
-    out["naver_client_id_masked"] = mask_secret(settings.get("naver_client_id", ""))
-    out["naver_client_secret_masked"] = mask_secret(settings.get("naver_client_secret", ""))
     out["nl_cert_key_masked"] = mask_secret(settings.get("nl_cert_key", ""))
-    out["naver_configured"] = bool(
-        settings.get("naver_client_id") and settings.get("naver_client_secret")
-    )
     out["nl_configured"] = bool(settings.get("nl_cert_key"))
     return out
 
 
 def provider_available(settings: dict, provider: str) -> bool:
-    if provider == "naver":
-        return bool(settings.get("naver_client_id") and settings.get("naver_client_secret"))
     if provider == "nl":
         return bool(settings.get("nl_cert_key"))
     if provider == "anilist":

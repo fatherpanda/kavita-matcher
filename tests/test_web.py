@@ -43,8 +43,7 @@ def server(tmp_path):
     output_dir = str(tmp_path / "out")
     from src import settings as st
     st.save_settings({"library_dirs": [str(lib)], "backup_dir": str(tmp_path / "backups"),
-                      "naver_client_id": "my-secret-id",
-                      "naver_client_secret": "my-secret-sec"}, settings_path)
+                      "nl_cert_key": "my-secret-cert"}, settings_path)
 
     media = {
         "id": 777,
@@ -64,7 +63,6 @@ def server(tmp_path):
         output_dir=output_dir,
         overrides_path=str(tmp_path / "overrides.json"),
         anilist_transport=_anilist_transport([media]),
-        naver_transport=lambda url: {"items": []},
         nl_transport=lambda url: {"docs": []},
         sleep=lambda s: None,
         anilist_pace=0,
@@ -85,9 +83,17 @@ def server(tmp_path):
 def test_get_settings_masks_secrets(server):
     code, data = _request("GET", server["base"] + "/api/settings")
     assert code == 200
-    assert "my-secret-id" not in json.dumps(data)
-    assert data["naver_client_id_masked"] == "****t-id"
-    assert data["naver_configured"] is True
+    assert "my-secret-cert" not in json.dumps(data)
+    assert data["nl_cert_key_masked"] == "****cert"
+    assert data["nl_configured"] is True
+
+
+def test_get_settings_has_no_legacy_provider_fields(server):
+    # regression (v4 item 7): the Naver provider was removed entirely
+    code, data = _request("GET", server["base"] + "/api/settings")
+    assert code == 200
+    dumped = json.dumps(data).lower()
+    assert "naver" not in dumped
 
 
 def test_post_settings_roundtrip(server):
@@ -98,23 +104,23 @@ def test_post_settings_roundtrip(server):
     assert data["library_dirs"] == [server["lib"], "/extra"]
     assert data["llm_model"] == "m1"
     # secret preserved (not echoed back as masked)
-    assert data["naver_client_id_masked"] == "****t-id"
+    assert data["nl_cert_key_masked"] == "****cert"
 
 
 def test_post_settings_masked_keeps_secret(server):
     _request("POST", server["base"] + "/api/settings",
-             {"naver_client_id": "****t-id"})
+             {"nl_cert_key": "****cert"})
     with open(server["settings_path"]) as fh:
         stored = json.load(fh)
-    assert stored["naver_client_id"] == "my-secret-id"
+    assert stored["nl_cert_key"] == "my-secret-cert"
 
 
 def test_clear_secrets_via_api(server):
     _request("POST", server["base"] + "/api/settings",
-             {"clear": {"naver_client_id": 1}})
+             {"clear": {"nl_cert_key": 1}})
     with open(server["settings_path"]) as fh:
         stored = json.load(fh)
-    assert stored["naver_client_id"] == ""
+    assert stored["nl_cert_key"] == ""
 
 
 def test_libraries_endpoint(server):
@@ -131,7 +137,7 @@ def test_report_filters(server):
     report = {"generated_at": "now", "target": server["lib"], "llm_enabled": False,
               "series": [
                   {"key": "aaa", "clean_title": "Alpha", "status": "MATCHED",
-                   "sources": {"naver": {"status": "HIT"}}, "files": []},
+                   "sources": {"nl": {"status": "HIT"}}, "files": []},
                   {"key": "bbb", "clean_title": "Beta", "status": "UNMATCHED",
                    "sources": {}, "files": []},
               ]}
@@ -144,7 +150,7 @@ def test_report_filters(server):
     code, data = _request("GET", server["base"] + "/api/report?status=MATCHED")
     assert [s["key"] for s in data["series"]] == ["aaa"]
 
-    code, data = _request("GET", server["base"] + "/api/report?source=naver")
+    code, data = _request("GET", server["base"] + "/api/report?source=nl")
     assert [s["key"] for s in data["series"]] == ["aaa"]
 
     code, data = _request("GET", server["base"] + "/api/report?q=beta")
@@ -168,6 +174,8 @@ def test_scan_job_updates_report(server):
     assert len(rep["series"]) == 1
     assert rep["series"][0]["status"] == "MATCHED"
     assert rep["series"][0]["anilist_id"] == 777
+    # regression (v4 item 7): scan reports are free of any naver source/notes
+    assert "naver" not in json.dumps(rep, ensure_ascii=False)
 
 
 def test_refresh_series_updates_entry(server):

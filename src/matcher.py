@@ -134,7 +134,7 @@ def country_from_hint(hint: str) -> Optional[str]:
     return _COUNTRY_HINT_MAP.get(h)
 
 
-# ---- Korean book candidate scoring (naver / NL items) ----
+# ---- Korean book candidate scoring (NL items) ----
 BOOK_W_TITLE = 50
 BOOK_W_AUTHOR = 25
 BOOK_W_VOLUME = 15

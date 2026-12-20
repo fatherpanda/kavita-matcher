@@ -72,7 +72,6 @@ def server(tmp_path):
         output_dir=output_dir,
         overrides_path=str(tmp_path / "overrides.json"),
         anilist_transport=lambda body: {"data": {"Page": {"media": [_media()]}}},
-        naver_transport=lambda url: {"items": []},
         nl_transport=lambda url: {"docs": []},
         sleep=lambda s: None,
         anilist_pace=0,
