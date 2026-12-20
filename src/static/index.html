@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kavita-matcher</title>
+<style>
+ body{font-family:-apple-system,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;margin:0;background:#f5f6f8;color:#222}
+ header{background:#1f2937;color:#fff;padding:.7rem 1.2rem;display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+ header h1{font-size:1.05rem;margin:0}
+ .badge{display:inline-block;padding:.15rem .5rem;border-radius:10px;font-size:.75rem;background:#374151;color:#d1d5db}
+ .badge.on{background:#065f46;color:#a7f3d0} .badge.off{background:#7f1d1d;color:#fecaca}
+ main{max-width:1200px;margin:1rem auto;padding:0 1rem}
+ .toolbar{display:flex;gap:.5rem;margin-bottom:.75rem;flex-wrap:wrap}
+ input,select,button{padding:.35rem .6rem;border:1px solid #cbd5e1;border-radius:5px;font-size:.85rem}
+ button{cursor:pointer;background:#fff} button.primary{background:#2563eb;color:#fff;border-color:#2563eb}
+ table{width:100%;border-collapse:collapse;background:#fff;font-size:.85rem}
+ th,td{padding:.45rem .6rem;border-bottom:1px solid #e5e7eb;text-align:left;vertical-align:top}
+ th{background:#f1f5f9}
+ .st{font-weight:600} .st.MATCHED{color:#047857}.st.REVIEW{color:#b45309}.st.UNMATCHED{color:#b91c1c}
+ .src{display:inline-block;padding:.05rem .4rem;border-radius:8px;font-size:.72rem;margin-right:.2rem}
+ .src.HIT{background:#dcfce7;color:#166534}.src.MISS{background:#f1f5f9;color:#64748b}
+ .src.DISABLED{background:#fde68a;color:#92400e}.src.ERROR{background:#fee2e2;color:#991b1b}
+ #drawer{position:fixed;top:0;right:0;width:460px;max-width:95vw;height:100vh;background:#fff;box-shadow:-2px 0 12px rgba(0,0,0,.15);padding:1rem;overflow:auto;display:none}
+ #drawer.open{display:block}
+ #drawer h2{font-size:1rem;margin:.2rem 0}
+ .kv{margin:.25rem 0;font-size:.85rem}.kv b{display:inline-block;min-width:110px;color:#475569}
+ .close{float:pointer}
+ #status{margin:.6rem 0;font-family:monospace;font-size:.8rem;white-space:pre-wrap;color:#334155}
+ fieldset{border:1px solid #d1d5db;border-radius:6px;margin:0 0 1rem;padding:.6rem .9rem}
+ legend{font-weight:600;font-size:.9rem} label{display:block;margin:.35rem 0 .1rem;font-size:.85rem}
+ input[type=text]{width:100%}
+ .hint{color:#64748b;font-size:.78rem}
+ nav button{margin-right:.4rem}
+ .muted{color:#64748b}
+</style>
+</head>
+<body>
+<header>
+ <h1>kavita-matcher</h1>
+ <span id="counts" class="muted" style="color:#9ca3af"></span>
+ <span id="provBadges"></span>
+ <span style="flex:1"></span>
+ <button id="btnScan" class="primary">전체 스캔</button>
+ <button id="btnRefreshAll">전체 메타데이터 갱신</button>
+</header>
+<main>
+ <nav>
+  <button id="tabList" class="primary">시리즈 목록</button>
+  <button id="tabSettings">설정</button>
+ </nav>
+
+ <section id="viewList">
+  <div class="toolbar">
+   <input id="q" placeholder="검색어 (제목/키)">
+   <select id="fStatus">
+    <option value="">전체 상태</option><option>MATCHED</option><option>REVIEW</option><option>UNMATCHED</option>
+   </select>
+   <select id="fSource">
+    <option value="">전체 출처</option><option value="naver">네이버</option>
+    <option value="nl">국립중앙도서관</option><option value="anilist">AniList</option>
+   </select>
+   <button onclick="loadReport()">조회</button>
+  </div>
+  <div id="status"></div>
+  <table>
+   <thead><tr>
+    <th>라이브러리</th><th>제목</th><th>상태 & 점수</th><th>출처</th>
+    <th>파일</th><th>갱신 시각</th><th>액션</th>
+   </tr></thead>
+   <tbody id="rows"></tbody>
+  </table>
+ </section>
+
+ <section id="viewSettings" style="display:none">
+  <form id="cfgForm">
+   <fieldset>
+    <legend>라이브러리</legend>
+    <label>라이브러리 폴더 (한 줄에 하나)</label>
+    <textarea id="library_dirs" rows="4" style="width:100%"></textarea>
+    <div id="libInfo" class="hint"></div>
+    <label>백업 폴더</label><input type="text" id="backup_dir">
+   </fieldset>
+   <fieldset>
+    <legend>API 키 <span class="hint">빈 값/마스킹 값은 저장된 비밀을 지우지 않음</span></legend>
+    <label>Naver Client ID</label><input type="text" id="naver_client_id" autocomplete="off">
+    <label>Naver Client Secret</label><input type="text" id="naver_client_secret" autocomplete="off">
+    <label>국립중앙도서관 인증키</label><input type="text" id="nl_cert_key" autocomplete="off">
+    <label><input type="checkbox" id="clear_secrets"> 비밀 키 삭제</label>
+   </fieldset>
+   <fieldset>
+    <legend>Provider 우선순위 & LLM</legend>
+    <div class="hint">Ctrl/Cmd 클릭으로 순서 선택 (위 = 우선)</div>
+    <select id="provider_priority" multiple size="3">
+     <option value="naver">Naver 북</option><option value="nl">국립중앙도서관</option><option value="anilist">AniList</option>
+    </select>
+    <label>LLM URL</label><input type="text" id="llm_url">
+    <label>모델 (비우면 자동)</label><input type="text" id="llm_model">
+   </fieldset>
+   <button type="submit" class="primary">설정 저장</button>
+  </form>
+ </section>
+</main>
+
+<div id="drawer">
+ <button class="close" onclick="document.getElementById('drawer').classList.remove('open')">닫기 ✕</button>
+ <div id="detail"></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// tabs
+$('tabList').onclick=()=>{$('viewList').style.display='';$('viewSettings').style.display='none';
+ $('tabList').classList.add('primary');$('tabSettings').classList.remove('primary');};
+$('tabSettings').onclick=()=>{$('viewList').style.display='none';$('viewSettings').style.display='';
+ $('tabSettings').classList.add('primary');$('tabList').classList.remove('primary');loadSettings();};
+
+async function api(path,opts){const r=await fetch(path,opts);return {ok:r.ok,status:r.status,json:await r.json().catch(()=>({}))};}
+
+async function loadSettings(){
+ const {json:s}=await api('/api/settings');
+ $('library_dirs').value=(s.library_dirs||[]).join('\n');
+ for(const k of ['backup_dir','llm_url','llm_model'])$(k).value=s[k]||'';
+ $('naver_client_id').placeholder=s.naver_client_id_masked||'(미설정)';
+ $('naver_client_secret').placeholder=s.naver_client_secret_masked||'(미설정)';
+ $('nl_cert_key').placeholder=s.nl_cert_key_masked||'(미설정)';
+ const order=s.provider_priority||[];
+ [...$('provider_priority').options].forEach(o=>o.selected=order.includes(o.value));
+ [...$('provider_priority').options].sort((a,b)=>(order.indexOf(a.value)+99)-(order.indexOf(b.value)+99));
+ badges(s);
+ const {json:libs}=await api('/api/libraries');
+ $('libInfo').textContent=(libs||[]).map(l=>`${l.exists?'✓':'✗'} ${l.path} (${l.archive_count}개)`).join('\n');
+}
+function badges(s){
+ $('provBadges').innerHTML=
+  `<span class="badge ${s.naver_configured?'on':'off'}">네이버 ${s.naver_configured?'연결됨':'미설정'}</span> `+
+  `<span class="badge ${s.nl_configured?'on':'off'}">국립도서관 ${s.nl_configured?'연결됨':'미설정'}</span> `+
+  `<span class="badge on">AniList 활성</span>`;
+}
+$('cfgForm').onsubmit=async ev=>{
+ ev.preventDefault();
+ const body={library_dirs:$('library_dirs').value.split('\n').map(x=>x.trim()).filter(Boolean),
+  backup_dir:$('backup_dir').value,llm_url:$('llm_url').value,llm_model:$('llm_model').value,
+  provider_priority:[...$('provider_priority').selectedOptions].map(o=>o.value)};
+ for(const k of ['naver_client_id','naver_client_secret','nl_cert_key'])
+  if($(k).value)body[k]=$(k).value;
+ if($('clear_secrets').checked)body.clear={naver_client_id:1,naver_client_secret:1,nl_cert_key:1};
+ const r=await api('/api/settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+ $('status').textContent=r.ok?'저장됨':'저장 실패 '+r.status;
+ loadSettings();loadReport();
+};
+
+async function loadReport(){
+ const p=new URLSearchParams();
+ if($('q').value)p.set('q',$('q').value);
+ if($('fStatus').value)p.set('status',$('fStatus').value);
+ if($('fSource').value)p.set('source',$('fSource').value);
+ const {json:rep}=await api('/api/report?'+p);
+ const series=rep.series||[];
+ const counts={};series.forEach(s=>counts[s.status]=(counts[s.status]||0)+1);
+ $('counts').textContent=`시리즈 ${series.length}건 — MATCHED ${counts.MATCHED||0} / REVIEW ${counts.REVIEW||0} / UNMATCHED ${counts.UNMATCHED||0}`;
+ $('rows').innerHTML=series.map(s=>{
+  const srcs=Object.entries(s.sources||{}).map(([n,i])=>
+   `<span class="src ${i.status}" title="${n}: ${i.status}${i.error?' — '+esc(i.error):''}">${{naver:'네이버',nl:'국립도서관',anilist:'AniList'}[n]||n}</span>`).join('');
+  const lib=(s.source_library||'').split('/').pop()||s.source_library||'';
+  return `<tr>
+   <td class="muted" title="${esc(s.source_library||'')}">${esc(lib)}</td>
+   <td><b>${esc(s.clean_title)}</b>${s.author?`<div class="muted">${esc(s.author)}</div>`:''}</td>
+   <td><span class="st ${s.status}">${s.status}</span>${s.anilist_id?`<div class="muted">${s.anilist_id} · ${s.score}</div>`:''}</td>
+   <td>${srcs||'<span class="muted">-</span>'}</td>
+   <td>${(s.files||[]).length}</td>
+   <td class="muted">${esc(s.updated_at||'')}</td>
+   <td><button onclick='showDetail(${JSON.stringify(s.key)})'>상세</button>
+       <button onclick='refreshKey(${JSON.stringify(s.key)})'>갱신</button></td>
+  </tr>`;}).join('');
+}
+
+async function showDetail(key){
+ const {json:rep}=await api('/api/report');
+ const s=(rep.series||[]).find(x=>x.key===key);if(!s)return;
+ const fs=s.field_sources||{};
+ const kv=(k,v)=>`<div class="kv"><b>${k}</b> ${esc(v??'')} ${fs[k]?`<span class="src HIT">${fs[k]}</span>`:''}</div>`;
+ let html=`<h2>${esc(s.clean_title)}</h2>
+ <p class="muted">${esc(s.status)} · key=${esc(s.key)}</p>`;
+ for(const [n,i] of Object.entries(s.sources||{}))
+  html+=`<div class="kv"><b>${n}</b> <span class="src ${i.status}">${i.status}</span> ${i.id?esc(i.id):''} ${i.url?`<a href="${esc(i.url)}" target="_blank">링크</a>`:''} ${i.error?esc(i.error):''}</div>`;
+ if(s.media)html+=kv('SeriesSort',(s.media.title||{}).romaji||'')+kv('Genre','')+kv('siteUrl',s.media.siteUrl||'');
+ if(s.book)html+=kv('Publisher',s.book.publisher||'')+kv('pubdate',s.book.pubdate||'')+kv('ISBN',s.book.isbn||'');
+ html+=`<h3 style="font-size:.9rem">파일</h3><ul>`+
+  (s.files||[]).map(f=>`<li>${esc(f.path.split('/').pop())} ${f.is_range?'<span class="src ERROR">range</span>':''} ${f.ext==='.cbr'?'<span class="src ERROR">cbr</span>':''}</li>`).join('')+'</ul>';
+ html+=`<h3 style="font-size:.9rem">수동 오버라이드 (AniList ID)</h3>
+  <div style="display:flex;gap:.4rem"><input type="text" id="ovId" value="${s.anilist_id??''}">
+  <button onclick='saveOverride(${JSON.stringify(s.key)})'>저장 + 갱신</button></div>`;
+ $('detail').innerHTML=html;$('drawer').classList.add('open');
+}
+async function saveOverride(key){
+ const id=$('ovId').value.trim();if(!id)return;
+ await api('/api/series/override',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key,anilist_id:id})});
+ refreshKey(key,true);
+}
+async function refreshKey(key,bypass){
+ $('status').textContent=`갱신 시작: ${key}`;
+ const r=await api('/api/series/refresh',{method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify({key,bypass_cache:!!bypass})});
+ if(!r.ok){$('status').textContent='갱신 실패: '+JSON.stringify(r.json);return;}
+ poll(r.json.job_id);
+}
+function poll(jobId){
+ const t=setInterval(async()=>{
+  const {json:j}=await api('/api/jobs/'+jobId);
+  $('status').textContent=`[${j.state}] ${j.current}/${j.total} ${j.message}\n`+(j.logs||[]).slice(-3).join('\n');
+  if(j.state==='done'||j.state==='error'){clearInterval(t);loadReport();}
+ },800);
+}
+$('btnScan').onclick=async()=>{
+ $('status').textContent='스캔 시작...';
+ const r=await api('/api/scan',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+ if(!r.ok){$('status').textContent='스캔 시작 실패: '+JSON.stringify(r.json);return;}
+ poll(r.json.job_id);
+};
+$('btnRefreshAll').onclick=async()=>{
+ $('status').textContent='전체 갱신 시작...';
+ const r=await api('/api/refresh-all',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+ if(!r.ok){$('status').textContent='실패: '+JSON.stringify(r.json);return;}
+ poll(r.json.job_id);
+};
+$('fStatus').onchange=loadReport;$('fSource').onchange=loadReport;
+loadSettings();loadReport();
+</script>
+</body>
+</html>

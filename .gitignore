@@ -1,0 +1,8 @@
+# secrets & runtime output
+config/settings.json
+output/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
