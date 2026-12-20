@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,6 +30,34 @@ from . import pipeline
 from . import settings
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+# --- host/origin allowlist (DNS-rebinding + CSRF guard) ---
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _norm_host(value: str) -> str:
+    """'Host: 127.0.0.1:8765' / '[::1]:8765' / 'localhost' -> normalized host."""
+    h = (value or "").strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        if end != -1:
+            h = h[1:end]
+    elif h.count(":") == 1:
+        h = h.rsplit(":", 1)[0]  # host:port
+    return h
+
+
+def host_allowed(host_header: str, allowed) -> bool:
+    """True when the Host/Origin host is in the allowlist (port-insensitive)."""
+    allow = {_norm_host(a) for a in allowed}
+    return _norm_host(host_header) in allow
+
+
+def path_within(child: str, parent: str) -> bool:
+    """True when realpath(child) == realpath(parent) or lies inside it."""
+    c = os.path.realpath(child)
+    p = os.path.realpath(parent)
+    return c == p or c.startswith(p.rstrip(os.sep) + os.sep)
 
 
 class JobManager:
@@ -99,7 +128,8 @@ class WebState:
                  overrides_path: str = "overrides.json",
                  anilist_transport=None, naver_transport=None, nl_transport=None,
                  sleep: Callable = __import__("time").sleep,
-                 anilist_pace: float = 2.4):
+                 anilist_pace: float = 2.4,
+                 allowed_hosts=None):
         self.settings_path = settings_path
         self.output_dir = output_dir
         self.overrides_path = overrides_path
@@ -108,6 +138,8 @@ class WebState:
         self.nl_transport = nl_transport
         self.sleep = sleep
         self.anilist_pace = anilist_pace
+        # Host/Origin allowlist; loopback by default. An explicit --host is added.
+        self.allowed_hosts = set(LOOPBACK_HOSTS) | set(allowed_hosts or ())
         self.jobs = JobManager()
         self.write_lock = threading.RLock()  # guards settings/report writes
 
@@ -125,6 +157,48 @@ def make_handler(state: WebState):
 
         def log_message(self, fmt, *args):
             pass
+
+        # ---- security guards ----
+        def _host_ok(self) -> bool:
+            host = self.headers.get("Host", "")
+            if not host_allowed(host, state.allowed_hosts):
+                self._json(403, {"error": "forbidden host", "host": host})
+                return False
+            return True
+
+        def _drain_body(self) -> None:
+            """Discard any request body so keep-alive connections stay sane."""
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > 0:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
+        def _post_ok(self) -> bool:
+            """Validate every POST: host, JSON content-type, custom header, origin."""
+            if not self._host_ok():
+                self._drain_body()
+                return False
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                self._drain_body()
+                self._json(415, {"error": "Content-Type must be application/json"})
+                return False
+            if self.headers.get("X-Kavita-Matcher") != "1":
+                self._drain_body()
+                self._json(403, {"error": "missing X-Kavita-Matcher header"})
+                return False
+            origin = self.headers.get("Origin")
+            if origin:
+                # compare the Origin's host against the allowlist
+                from urllib.parse import urlsplit
+                ohost = urlsplit(origin).netloc
+                if not host_allowed(ohost, state.allowed_hosts):
+                    self._drain_body()
+                    self._json(403, {"error": "forbidden origin", "origin": origin})
+                    return False
+            return True
 
         # ---- helpers ----
         def _send(self, code: int, body: bytes, ctype: str = "application/json"):
@@ -152,6 +226,8 @@ def make_handler(state: WebState):
 
         # ---- GET ----
         def do_GET(self):
+            if not self._host_ok():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
             if path == "/" or path == "/index.html":
@@ -171,13 +247,19 @@ def make_handler(state: WebState):
                 self._json(404, {"error": "not found"})
 
         def _serve_static(self, name: str) -> None:
-            safe = os.path.normpath(name).lstrip(os.sep)
-            full = os.path.join(STATIC_DIR, safe)
-            if not os.path.isfile(full) or not full.startswith(STATIC_DIR):
+            # resolve both sides to real paths, then require the static dir to be
+            # a commonpath ancestor (blocks ../ traversal and sibling-prefix bypass)
+            base = os.path.realpath(STATIC_DIR)
+            full = os.path.realpath(os.path.join(STATIC_DIR, name))
+            try:
+                common = os.path.commonpath([base, full])
+            except ValueError:
+                common = ""
+            if common != base or not os.path.isfile(full):
                 self._json(404, {"error": "not found"})
                 return
             ctype = {"html": "text/html; charset=utf-8", "js": "application/javascript",
-                     "css": "text/css"}.get(os.path.splitext(safe)[1].lstrip("."),
+                     "css": "text/css"}.get(os.path.splitext(full)[1].lstrip("."),
                                             "application/octet-stream")
             with open(full, "rb") as fh:
                 self._send(200, fh.read(), ctype)
@@ -213,6 +295,8 @@ def make_handler(state: WebState):
 
         # ---- POST ----
         def do_POST(self):
+            if not self._post_ok():
+                return
             path = urlparse(self.path).path
             body = self._read_json()
             if path == "/api/settings":
@@ -231,19 +315,33 @@ def make_handler(state: WebState):
                 self._json(404, {"error": "not found"})
 
         def _save_settings(self, body: dict) -> None:
+            # pass `clear` through untouched so save_settings can apply the
+            # dict truthy rule ({key: falsy} must NOT clear the key)
             clear = body.get("clear")
-            if isinstance(clear, dict):
-                clear = list(clear.keys())
             updates = {k: v for k, v in body.items() if k != "clear"}
             with state.write_lock:
                 saved = state.save_cfg(updates, clear=clear)
             self._json(200, {"ok": True, "settings": settings.public_settings(saved)})
 
         def _start_scan(self, body: dict) -> None:
-            dirs = body.get("dirs") or self._library_dirs()
+            lib_dirs = [os.path.realpath(d) for d in self._library_dirs()]
+            req = body.get("dirs")
+            if req is None:
+                dirs = lib_dirs  # absent -> scan all registered library dirs
+            else:
+                if not isinstance(req, list) or not req or not all(
+                        isinstance(d, str) and d for d in req):
+                    self._json(400, {"error": "dirs must be a non-empty list of paths"})
+                    return
+                for d in req:
+                    if not any(path_within(d, lib) for lib in lib_dirs):
+                        self._json(400, {"error": f"path outside library_dirs: {d}"})
+                        return
+                dirs = list(req)
             if not dirs:
                 self._json(400, {"error": "no library dirs configured"})
                 return
+            use_llm = bool(body.get("use_llm", False))
 
             def job(j: Job):
                 j.progress(0, len(dirs), "scanning")
@@ -251,7 +349,7 @@ def make_handler(state: WebState):
                     j.log(f"scan {d}")
                     with state.write_lock:
                         pipeline.run_scan(
-                            d, use_llm=False,
+                            d, use_llm=use_llm,
                             settings=state.load_cfg(),
                             output_dir=state.output_dir,
                             anilist_transport=state.anilist_transport,
@@ -319,33 +417,49 @@ def make_handler(state: WebState):
             if not key or anilist_id in (None, ""):
                 self._json(400, {"error": "key and anilist_id required"})
                 return
-            overrides = {}
-            if os.path.exists(state.overrides_path):
-                with open(state.overrides_path, "r", encoding="utf-8") as fh:
-                    try:
-                        overrides = json.load(fh)
-                    except json.JSONDecodeError:
-                        overrides = {}
-            overrides[key] = int(anilist_id)
+            # strict integer check: anything that is not an int -> 400 (no exception)
+            if isinstance(anilist_id, bool) or not isinstance(anilist_id, int):
+                self._json(400, {"error": "anilist_id must be an integer"})
+                return
             with state.write_lock:
-                with open(state.overrides_path, "w", encoding="utf-8") as fh:
-                    json.dump(overrides, fh, ensure_ascii=False, indent=2)
+                overrides = {}
+                if os.path.exists(state.overrides_path):
+                    with open(state.overrides_path, "r", encoding="utf-8") as fh:
+                        try:
+                            overrides = json.load(fh)
+                        except json.JSONDecodeError:
+                            overrides = {}
+                overrides[key] = anilist_id
+                # atomic write: temp file in same dir, then os.replace
+                directory = os.path.dirname(os.path.abspath(state.overrides_path)) or "."
+                os.makedirs(directory, exist_ok=True)
+                fd, tmp = tempfile.mkstemp(suffix=".json.tmp", dir=directory)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(overrides, fh, ensure_ascii=False, indent=2)
+                    os.replace(tmp, state.overrides_path)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
             self._json(200, {"ok": True})
 
         def _apply(self, body: dict) -> None:
-            report = pipeline.load_report(state.output_dir)
-            if report is None:
-                self._json(404, {"error": "no report; run a scan first"})
-                return
-            dirs = self._library_dirs()
-            keys = body.get("keys")
-            result = pipeline.apply_series(
-                report, keys=keys,
-                backup_dir=body.get("backup_dir") or state.load_cfg().get("backup_dir", ""),
-                force=bool(body.get("force")),
-                dry_run=bool(body.get("dry_run", True)),  # safe default
-                allowed_dirs=dirs,
-            )
+            # the whole apply runs under write_lock so concurrent scans/refreshes
+            # cannot interleave with archive rewrites
+            with state.write_lock:
+                report = pipeline.load_report(state.output_dir)
+                if report is None:
+                    self._json(404, {"error": "no report; run a scan first"})
+                    return
+                dirs = self._library_dirs()
+                keys = body.get("keys")
+                result = pipeline.apply_series(
+                    report, keys=keys,
+                    backup_dir=body.get("backup_dir") or state.load_cfg().get("backup_dir", ""),
+                    force=bool(body.get("force")),
+                    dry_run=bool(body.get("dry_run", True)),  # safe default
+                    allowed_dirs=dirs,
+                )
             self._json(200, result)
 
     return Handler

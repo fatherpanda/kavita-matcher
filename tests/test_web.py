@@ -20,10 +20,12 @@ def _anilist_transport(media_list):
     return transport
 
 
-def _request(method, url, body=None):
+def _request(method, url, body=None, headers=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
+    if headers is None:
+        # default: satisfy the v4 POST guards (JSON content-type + custom header)
+        headers = {"Content-Type": "application/json", "X-Kavita-Matcher": "1"}
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             return resp.status, json.loads(resp.read().decode())

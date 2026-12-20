@@ -101,3 +101,51 @@ def test_corrupt_file_falls_back_to_defaults(tmp_path):
         fh.write("{not json")
     s = st.load_settings(p)
     assert s["library_dirs"] == []
+
+
+def test_env_secret_never_persisted_to_file(tmp_path, monkeypatch):
+    # regression (v4 item 4): secret values sourced from env must not be written
+    # into settings.json, even across repeated saves.
+    monkeypatch.setenv("NAVER_CLIENT_ID", "env-id")
+    monkeypatch.setenv("NAVER_CLIENT_SECRET", "env-sec")
+    monkeypatch.setenv("NL_CERT_KEY", "env-cert")
+    p = str(tmp_path / "settings.json")
+    st.save_settings({"library_dirs": ["/lib"]}, p)   # creates the file
+    st.save_settings({"llm_model": "m"}, p)           # unrelated change
+    with open(p) as fh:
+        raw = json.load(fh)
+    assert raw["naver_client_id"] == ""
+    assert raw["naver_client_secret"] == ""
+    assert raw["nl_cert_key"] == ""
+    # the file value stays empty, so env still wins on load
+    assert st.load_settings(p)["naver_client_id"] == "env-id"
+
+
+def test_explicit_secret_update_is_persisted_despite_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("NAVER_CLIENT_ID", "env-id")
+    p = str(tmp_path / "settings.json")
+    st.save_settings({"naver_client_id": "file-id"}, p)
+    with open(p) as fh:
+        assert json.load(fh)["naver_client_id"] == "file-id"
+
+
+def test_clear_dict_falsy_value_keeps_secret(tmp_path):
+    # regression (v4 item 4): clear dict clears only keys whose value is truthy
+    p = str(tmp_path / "settings.json")
+    st.save_settings({"naver_client_secret": "realsecret"}, p)
+    st.save_settings({}, p, clear_secrets={"naver_client_secret": False})
+    with open(p) as fh:
+        assert json.load(fh)["naver_client_secret"] == "realsecret"  # kept
+    st.save_settings({}, p, clear_secrets={"naver_client_secret": True})
+    with open(p) as fh:
+        assert json.load(fh)["naver_client_secret"] == ""  # cleared
+
+
+def test_clear_dict_mixed_truthiness(tmp_path):
+    p = str(tmp_path / "settings.json")
+    st.save_settings({"naver_client_id": "a", "nl_cert_key": "b"}, p)
+    st.save_settings({}, p, clear_secrets={"naver_client_id": 0, "nl_cert_key": 1})
+    with open(p) as fh:
+        raw = json.load(fh)
+    assert raw["naver_client_id"] == "a"   # falsy value -> kept
+    assert raw["nl_cert_key"] == ""        # truthy value -> cleared

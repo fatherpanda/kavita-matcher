@@ -41,6 +41,7 @@
  <span id="counts" class="muted" style="color:#9ca3af"></span>
  <span id="provBadges"></span>
  <span style="flex:1"></span>
+ <label style="display:flex;align-items:center;gap:.3rem;color:#d1d5db;font-size:.8rem;margin:0"><input type="checkbox" id="useLlm" style="margin:0;padding:0;width:auto"> LLM 사용</label>
  <button id="btnScan" class="primary">전체 스캔</button>
  <button id="btnRefreshAll">전체 메타데이터 갱신</button>
 </header>
@@ -118,6 +119,8 @@ $('tabSettings').onclick=()=>{$('viewList').style.display='none';$('viewSettings
  $('tabSettings').classList.add('primary');$('tabList').classList.remove('primary');loadSettings();};
 
 async function api(path,opts){const r=await fetch(path,opts);return {ok:r.ok,status:r.status,json:await r.json().catch(()=>({}))};}
+// every POST must carry the custom header + JSON content-type (CSRF guard)
+async function postJson(path,body){return api(path,{method:'POST',headers:{'content-type':'application/json','X-Kavita-Matcher':'1'},body:JSON.stringify(body)});}
 
 async function loadSettings(){
  const {json:s}=await api('/api/settings');
@@ -147,7 +150,7 @@ $('cfgForm').onsubmit=async ev=>{
  for(const k of ['naver_client_id','naver_client_secret','nl_cert_key'])
   if($(k).value)body[k]=$(k).value;
  if($('clear_secrets').checked)body.clear={naver_client_id:1,naver_client_secret:1,nl_cert_key:1};
- const r=await api('/api/settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+ const r=await postJson('/api/settings',body);
  $('status').textContent=r.ok?'저장됨':'저장 실패 '+r.status;
  loadSettings();loadReport();
 };
@@ -197,13 +200,14 @@ async function showDetail(key){
 }
 async function saveOverride(key){
  const id=$('ovId').value.trim();if(!id)return;
- await api('/api/series/override',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({key,anilist_id:id})});
+ const n=Number(id);
+ if(!Number.isInteger(n)){alert('AniList ID는 정수여야 합니다');return;}
+ await postJson('/api/series/override',{key,anilist_id:n});
  refreshKey(key,true);
 }
 async function refreshKey(key,bypass){
  $('status').textContent=`갱신 시작: ${key}`;
- const r=await api('/api/series/refresh',{method:'POST',headers:{'content-type':'application/json'},
-  body:JSON.stringify({key,bypass_cache:!!bypass})});
+ const r=await postJson('/api/series/refresh',{key,bypass_cache:!!bypass});
  if(!r.ok){$('status').textContent='갱신 실패: '+JSON.stringify(r.json);return;}
  poll(r.json.job_id);
 }
@@ -216,13 +220,13 @@ function poll(jobId){
 }
 $('btnScan').onclick=async()=>{
  $('status').textContent='스캔 시작...';
- const r=await api('/api/scan',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+ const r=await postJson('/api/scan',{use_llm:$('useLlm').checked});
  if(!r.ok){$('status').textContent='스캔 시작 실패: '+JSON.stringify(r.json);return;}
  poll(r.json.job_id);
 };
 $('btnRefreshAll').onclick=async()=>{
  $('status').textContent='전체 갱신 시작...';
- const r=await api('/api/refresh-all',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+ const r=await postJson('/api/refresh-all',{});
  if(!r.ok){$('status').textContent='실패: '+JSON.stringify(r.json);return;}
  poll(r.json.job_id);
 };

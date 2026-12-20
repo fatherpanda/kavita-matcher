@@ -29,22 +29,30 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--volume-as-number", action="store_true",
                       help="for volume units also set Number (not only Volume)")
 
-    apply_p = sub.add_parser("apply", help="apply MATCHED series from a scan report (archives only)")
+    apply_p = sub.add_parser(
+        "apply",
+        help="apply MATCHED series from a scan report (archives only); DRY-RUN by default",
+    )
     apply_p.add_argument("--report", default=os.path.join(pipeline.OUTPUT_DIR, "report.json"))
     apply_p.add_argument("--backup-dir", required=True)
     apply_p.add_argument("--force", action="store_true",
                          help="overwrite non-empty ComicInfo fields when merging")
+    apply_p.add_argument("--execute", action="store_true",
+                         help="actually modify archives (default is a dry-run preview)")
 
     rep = sub.add_parser("report", help="re-render report.md from report.json")
     rep.add_argument("--report", default=os.path.join(pipeline.OUTPUT_DIR, "report.json"))
     rep.add_argument("--output-md", default=os.path.join(pipeline.OUTPUT_DIR, "report.md"))
 
     serve = sub.add_parser("serve", help="settings web UI (library dirs, API keys, providers)")
-    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--host", default="127.0.0.1",
+                       help="bind address; non-loopback requires --allow-remote")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--output", default=pipeline.OUTPUT_DIR)
     serve.add_argument("--config", default=None, help="settings.json path (default config/settings.json)")
     serve.add_argument("--no-browser", action="store_true")
+    serve.add_argument("--allow-remote", action="store_true",
+                       help="allow binding to a non-loopback host (use a reverse proxy/firewall)")
     return p
 
 
@@ -93,7 +101,8 @@ def cmd_apply(args) -> int:
     with open(args.report, "r", encoding="utf-8") as fh:
         report = json.load(fh)
 
-    applied = skipped = 0
+    execute = bool(getattr(args, "execute", False))
+    applied = skipped = would = 0
     for s in report.get("series", []):
         if s.get("status") != "MATCHED":
             skipped += len(s.get("files", []))
@@ -121,10 +130,18 @@ def cmd_apply(args) -> int:
                 print(f"SKIP no generated xml: {path}")
                 skipped += 1
                 continue
-            _apply_one(path, xml_path, args.backup_dir, force=args.force)
-            applied += 1
-            print(f"APPLIED {path}")
-    print(f"done: applied={applied} skipped={skipped}")
+            if execute:
+                _apply_one(path, xml_path, args.backup_dir, force=args.force)
+                applied += 1
+                print(f"APPLIED {path}")
+            else:
+                would += 1
+                print(f"WOULD APPLY {path}")
+    if execute:
+        print(f"done: applied={applied} skipped={skipped}")
+    else:
+        print(f"dry-run: would apply {would} archive(s), skipped={skipped}")
+        print("no archives were modified; re-run with --execute to apply")
     return 0
 
 
@@ -153,12 +170,30 @@ def cmd_report(args) -> int:
     return 0
 
 
+def _is_loopback(host: str) -> bool:
+    """True for 127.0.0.1 / localhost / ::1 (optionally with a port)."""
+    h = (host or "").strip().lower()
+    if h.startswith("["):
+        end = h.find("]")
+        if end != -1:
+            h = h[1:end]
+    elif h.count(":") == 1:
+        h = h.rsplit(":", 1)[0]
+    return h in ("127.0.0.1", "localhost", "::1")
+
+
 def cmd_serve(args) -> int:
     from . import web
+
+    if not _is_loopback(args.host) and not args.allow_remote:
+        print(f"refusing to bind non-loopback host {args.host!r} without --allow-remote",
+              file=sys.stderr)
+        return 2
 
     state = web.WebState(
         settings_path=args.config or web.settings.DEFAULT_PATH,
         output_dir=args.output,
+        allowed_hosts=[args.host],
     )
     print(f"kavita-matcher UI: http://{args.host}:{args.port}/  (Ctrl+C to stop)")
     web.serve(host=args.host, port=args.port, state=state,

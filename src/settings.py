@@ -74,43 +74,78 @@ def _is_meaningless_secret_update(key: str, new_value) -> bool:
     return False
 
 
+def _read_file(path: str) -> dict:
+    """Raw settings.json content only (no env fallback, no defaults)."""
+    data: dict = {}
+    if path and os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                data = loaded
+        except (json.JSONDecodeError, OSError):
+            pass
+    return data
+
+
 def save_settings(updates: dict, path: str = DEFAULT_PATH, clear_secrets=False) -> dict:
     """Atomic save (temp file -> os.replace, 0600). Returns the stored settings.
 
     Secret keys are protected: masked/empty values are ignored unless the key
-    is explicitly cleared. clear_secrets: True clears all secret keys, or pass
-    an iterable of specific secret key names to clear.
+    is explicitly cleared. clear_secrets may be:
+      - True            -> clear every secret key
+      - a dict {k: v}   -> clear only keys whose value is truthy
+      - an iterable     -> clear the named keys
+    Environment-sourced secret values are NEVER written to the file: only
+    values already present in the file or explicitly provided in this update
+    are persisted.
     """
     if isinstance(clear_secrets, bool):
         clear_set = set(SECRET_KEYS) if clear_secrets else set()
+    elif isinstance(clear_secrets, dict):
+        # dict form: only keys with a truthy value are cleared
+        clear_set = {k for k, v in clear_secrets.items() if v}
     else:
         clear_set = set(clear_secrets or ())
-    current = load_settings(path)
+    file_data = _read_file(path)
+    current = load_settings(path)  # includes env fallback (for the return value)
+    explicit: set = set()  # secret keys explicitly set/cleared by this update
     for key, value in (updates or {}).items():
         if key not in DEFAULTS:
             continue
         if key in SECRET_KEYS:
             if key in clear_set:
                 current[key] = ""
+                explicit.add(key)
             elif _is_meaningless_secret_update(key, value):
                 continue  # keep existing secret
             else:
                 current[key] = value
+                explicit.add(key)
         else:
             current[key] = value
     # keys cleared without appearing in updates
     for key in clear_set:
         if key in DEFAULTS and key in SECRET_KEYS:
             current[key] = ""
-    current["library_dirs"] = [str(d) for d in (current.get("library_dirs") or [])]
-    current["provider_priority"] = list(current.get("provider_priority") or DEFAULTS["provider_priority"])
+
+    to_write = {k: v for k, v in current.items() if k in DEFAULTS}
+    # never persist secrets that only exist via environment variables: for any
+    # secret not explicitly set/cleared by THIS update, write the file's own
+    # value ("" when the file never had one), never the env fallback that
+    # load_settings() folded into `current`.
+    for key in SECRET_KEYS:
+        if key not in explicit and key not in clear_set:
+            to_write[key] = file_data.get(key, "")
+    to_write["library_dirs"] = [str(d) for d in (to_write.get("library_dirs") or [])]
+    to_write["provider_priority"] = list(to_write.get("provider_priority") or DEFAULTS["provider_priority"])
 
     directory = os.path.dirname(os.path.abspath(path)) or "."
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(suffix=".json.tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(current, fh, ensure_ascii=False, indent=2)
+            json.dump(to_write, fh, ensure_ascii=False, indent=2)
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
     finally:

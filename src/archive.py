@@ -54,18 +54,26 @@ def rewrite_archive(
 ) -> None:
     """Atomically replace ComicInfo.xml inside a zip archive.
 
-    - temp file in same directory, then os.replace
-    - verifies new archive opens and image entries are unchanged
-    - copies original to backup_dir first when given
+    Safety:
+    - copies the original to backup_dir first when given (hash suffix on
+      basename collision)
+    - temp file in the same directory, then os.replace (atomic)
+    - streams entries one at a time (never loads the whole archive)
+    - preserves each entry's order, name (duplicates included) and
+      compression method
+    - verifies entry order/count exactly (only allowed difference: one
+      appended ComicInfo.xml when none existed) and reads ComicInfo.xml
+      back to compare bytes; runs testzip()
     """
     if not zipfile.is_zipfile(archive_path):
         raise ValueError(f"not a zip/cbz archive: {archive_path}")
 
     with zipfile.ZipFile(archive_path) as zf:
-        before_images = sorted(n for n in zf.namelist() if is_image(n))
-        before_count = len(before_images)
-        infos = zf.infolist()
-        blobs = {i.filename: zf.read(i.filename) for i in infos}
+        infos = zf.infolist()  # original order, per-ZipInfo (duplicates kept)
+        had_root_comicinfo = any(
+            i.filename.lower() == "comicinfo.xml" and "/" not in i.filename
+            for i in infos
+        )
 
     if backup_dir:
         os.makedirs(backup_dir, exist_ok=True)
@@ -79,27 +87,40 @@ def rewrite_archive(
             dest = os.path.join(backup_dir, f"{stem}.{digest}{ext}")
         shutil.copy2(archive_path, dest)
 
-    # build new archive
+    # build new archive (streaming: copy each entry with copyfileobj)
     directory = os.path.dirname(os.path.abspath(archive_path))
     fd, tmp_path = tempfile.mkstemp(suffix=".zip.tmp", dir=directory)
     os.close(fd)
     try:
-        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as out:
-            for info in infos:
-                data = blobs[info.filename]
+        with zipfile.ZipFile(archive_path) as src, \
+                zipfile.ZipFile(tmp_path, "w") as out:
+            wrote_comicinfo = False
+            for info in src.infolist():
                 if info.filename.lower() == "comicinfo.xml" and "/" not in info.filename:
-                    data = new_comicinfo
-                out.writestr(info, data)
-            # if no root-level ComicInfo existed, add one
-            if not any(i.filename.lower() == "comicinfo.xml" and "/" not in i.filename for i in infos):
+                    out.writestr(info, new_comicinfo)
+                    wrote_comicinfo = True
+                    continue
+                # stream copy preserves compress_type and per-entry data
+                with src.open(info) as fin, out.open(info, "w") as fout:
+                    shutil.copyfileobj(fin, fout, length=64 * 1024)
+            if not wrote_comicinfo:
                 out.writestr("ComicInfo.xml", new_comicinfo)
 
-        # verify
+        # verify: exact order/count, compression methods, ComicInfo bytes, CRC
         with zipfile.ZipFile(tmp_path) as check:
-            after_images = sorted(n for n in check.namelist() if is_image(n))
-            if after_images != before_images or len(after_images) != before_count:
-                raise RuntimeError("page order/count changed during rewrite; aborting")
-            check.testzip()
+            after = check.infolist()
+            expected = [i.filename for i in infos]
+            if not had_root_comicinfo:
+                expected = expected + ["ComicInfo.xml"]
+            if [i.filename for i in after] != expected:
+                raise RuntimeError("entry order/count changed during rewrite; aborting")
+            for orig, new in zip(infos, after):
+                if orig.compress_type != new.compress_type:
+                    raise RuntimeError("compression method changed during rewrite; aborting")
+            if check.read("ComicInfo.xml") != new_comicinfo:
+                raise RuntimeError("ComicInfo.xml content mismatch after rewrite; aborting")
+            if check.testzip() is not None:
+                raise RuntimeError("CRC failure in rewritten archive; aborting")
         os.replace(tmp_path, archive_path)
     finally:
         if os.path.exists(tmp_path):
